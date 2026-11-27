@@ -1,0 +1,9 @@
+torch>=2.4
+timm
+einops
+numpy
+scipy
+datasets
+huggingface_hub
+safetensors
+numcodecs
