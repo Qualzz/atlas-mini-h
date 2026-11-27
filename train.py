@@ -45,7 +45,8 @@ TILE, GUARD, VALIDATION = 1024, 256, 600
 # ------------------------------------------------------------------ surfaces
 def surfaces():
     from datasets import load_dataset
-    return load_dataset(DATASET, split="train").remove_columns("flatten")
+    data = load_dataset(DATASET, split="train")
+    return data.remove_columns([c for c in ("flatten",) if c in data.column_names])
 
 
 def grid(table, i):
