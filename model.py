@@ -6,6 +6,8 @@ The pretrained DINOvol backbone of the Vesuvius Challenge (scrollprize/g256_comp
   normal  (B, 3, Z, Y, X) unit normal of the surface as x, y, z, defined up to its sign
 Needs the dinovol package of https://github.com/ScrollPrize/villa on the Python path (see README).
 """
+import itertools
+
 import numpy as np
 import torch
 from torch import nn
@@ -156,3 +158,31 @@ def predict(model, ct):
         band, normal = model(torch.from_numpy(np.ascontiguousarray(padded))[None].to(device))
     inside = tuple(slice(0, s) for s in shape)
     return band[0, 0][inside].float().sigmoid().cpu().numpy(), normal[0][(slice(None), *inside)].float().cpu().numpy()
+
+
+@torch.inference_mode()
+def predict_volume(model, ct, stride=96):
+    """predict() for a whole uint8 volume (z, y, x): overlapping 128^3 tiles blended with a linear ramp.
+
+    The blend runs on the model's device and needs about 20 bytes of VRAM per voxel (2.7 GB for 512^3)."""
+    shape, tile = ct.shape, 128
+    padded = np.pad(ct, [(0, max(0, tile - s)) for s in shape], mode="edge")
+    device = next(model.decoder.parameters()).device
+    ramp = torch.minimum(torch.arange(1, tile + 1), torch.arange(tile, 0, -1)).float().to(device)
+    weight = (ramp[:, None, None] * ramp[None, :, None] * ramp[None, None, :]) / ramp.max() ** 3
+    band = torch.zeros(padded.shape, device=device)
+    normal = torch.zeros((3, *padded.shape), device=device)
+    total = torch.zeros_like(band)
+    for z, y, x in itertools.product(*(sorted({*range(0, s - tile + 1, stride), s - tile}) for s in padded.shape)):
+        box = (slice(z, z + tile), slice(y, y + tile), slice(x, x + tile))
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            b, n = model(torch.from_numpy(np.ascontiguousarray(padded[box]))[None].to(device))
+        b, n = b[0, 0].float().sigmoid(), n[0].float()
+        sign = (normal[(slice(None), *box)] * n).sum(0).sign()    # normals are defined up to their sign
+        sign[sign == 0] = 1
+        band[box] += weight * b
+        normal[(slice(None), *box)] += weight * n * sign
+        total[box] += weight
+    inside = tuple(slice(0, s) for s in shape)
+    normal /= normal.norm(dim=0, keepdim=True).clamp_min(1e-6)
+    return (band / total)[inside].cpu().numpy(), normal[(slice(None), *inside)].cpu().numpy()
