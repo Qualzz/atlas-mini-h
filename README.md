@@ -31,6 +31,8 @@ band, normal = predict(model, ct)                    # (128, 128, 128) probabili
 ```
 
 Trained on 128³ blocks; for larger volumes predict overlapping 128³ tiles.
+`AtlasMiniH.from_pretrained(compile=True)` wraps the model in `torch.compile`: a one-time compile of 30 to 60 s, then faster
+128³ tiles (off by default; output differs from eager only by bf16-level rounding).
 
 ## Train
 
