@@ -135,15 +135,18 @@ class AtlasMiniH(nn.Module):
                 if k.startswith("decoder.") or k.startswith("backbone.norm.") or any(k.startswith(n) for n in names)}
 
     @classmethod
-    def from_pretrained(cls, path=None):
-        """The released atlas-mini-h weights (from the Hub, or a local .safetensors file)."""
+    def from_pretrained(cls, path=None, compile=False):
+        """The released atlas-mini-h weights (from the Hub, or a local .safetensors file).
+
+        compile=True wraps the model in torch.compile (fixed 128^3 tiles; the first call compiles for 30 to 60 s)."""
         from huggingface_hub import hf_hub_download
         from safetensors.torch import load_file
         model = cls()
         state = load_file(path or hf_hub_download(WEIGHTS_REPO, WEIGHTS_FILE))
         missing, unexpected = model.load_state_dict(state, strict=False)
         assert not unexpected and not any(k.startswith("decoder.") for k in missing), (missing, unexpected)
-        return model.eval()
+        model = model.eval()
+        return torch.compile(model) if compile else model
 
 
 @torch.inference_mode()
