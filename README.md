@@ -32,6 +32,8 @@ band, normal = predict(model, ct)                    # (128, 128, 128) probabili
 
 Trained on 128³ blocks; for larger volumes predict overlapping 128³ tiles, or call `predict_volume(model, volume)`, which
 blends them (linear ramp, stride 96) on the GPU and needs about 20 bytes of VRAM per voxel.
+`predict_volume(model, volume, normals=False, dtype=torch.float16)` skips the normal head and returns the band only, as
+float16 cast on the GPU.
 
 ## Train
 

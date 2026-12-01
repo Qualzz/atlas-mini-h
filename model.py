@@ -73,13 +73,13 @@ class Decoder(nn.Module):
         self.normal = nn.Sequential(nn.Conv3d(c0, c0, 3, padding=1, bias=False), nn.GroupNorm(8, c0), nn.SiLU(),
                                     nn.Conv3d(c0, 3, 1))
 
-    def forward(self, ct, tokens, skips):
+    def forward(self, ct, tokens, skips, normals=True):
         x = self.bottom(self.tokens(tokens))
         x = self.block2(torch.cat((self.up2(x), self.skip2(skips[2])), 1))
         x = self.block1(torch.cat((self.up1(x), self.skip1(skips[1])), 1))
         x = self.block0(torch.cat((self.up0(x), self.skip0(skips[0]), ct.to(x.dtype)), 1))
         x = self.refine(x)
-        return self.band(x).float(), F.normalize(self.normal(x).float(), dim=1, eps=1e-6)
+        return self.band(x).float(), F.normalize(self.normal(x).float(), dim=1, eps=1e-6) if normals else None
 
 
 def standardise(ct):
@@ -120,15 +120,15 @@ class AtlasMiniH(nn.Module):
         self.backbone.eval()       # no drop path, no RoPE coordinate jitter
         return self
 
-    def forward(self, ct):
-        """ct (B, Z, Y, X) uint8 or float, sides multiple of 8."""
+    def forward(self, ct, normals=True):
+        """ct (B, Z, Y, X) uint8 or float, sides multiple of 8. normals=False skips the normal head (returns None)."""
         x = standardise(ct)
         b, _, d, h, w = x.shape
         tuned = any(p.requires_grad for p in self.backbone.parameters())
         with torch.set_grad_enabled(tuned and torch.is_grad_enabled()):
             features = self.backbone.forward_features(x)
         tokens = features["x_norm_patchtokens"].transpose(1, 2).reshape(b, 480, d // 8, h // 8, w // 8)
-        return self.decoder(x, tokens, features["embed_skips"][:3])
+        return self.decoder(x, tokens, features["embed_skips"][:3], normals)
 
     def released_state(self):
         """Decoder and the fine-tuned backbone blocks: everything that differs from the base checkpoint."""
@@ -161,28 +161,33 @@ def predict(model, ct):
 
 
 @torch.inference_mode()
-def predict_volume(model, ct, stride=96):
+def predict_volume(model, ct, stride=96, normals=True, dtype=torch.float32):
     """predict() for a whole uint8 volume (z, y, x): overlapping 128^3 tiles blended with a linear ramp.
 
-    The blend runs on the model's device and needs about 20 bytes of VRAM per voxel (2.7 GB for 512^3)."""
+    The blend runs on the model's device and needs about 20 bytes of VRAM per voxel (2.7 GB for 512^3), 8 with normals=False.
+    normals=False skips the normal head and returns None for the normals; dtype (e.g. torch.float16) is applied on the GPU."""
     shape, tile = ct.shape, 128
     padded = np.pad(ct, [(0, max(0, tile - s)) for s in shape], mode="edge")
     device = next(model.decoder.parameters()).device
     ramp = torch.minimum(torch.arange(1, tile + 1), torch.arange(tile, 0, -1)).float().to(device)
     weight = (ramp[:, None, None] * ramp[None, :, None] * ramp[None, None, :]) / ramp.max() ** 3
     band = torch.zeros(padded.shape, device=device)
-    normal = torch.zeros((3, *padded.shape), device=device)
+    normal = torch.zeros((3, *padded.shape), device=device) if normals else None
     total = torch.zeros_like(band)
     for z, y, x in itertools.product(*(sorted({*range(0, s - tile + 1, stride), s - tile}) for s in padded.shape)):
         box = (slice(z, z + tile), slice(y, y + tile), slice(x, x + tile))
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            b, n = model(torch.from_numpy(np.ascontiguousarray(padded[box]))[None].to(device))
-        b, n = b[0, 0].float().sigmoid(), n[0].float()
-        sign = (normal[(slice(None), *box)] * n).sum(0).sign()    # normals are defined up to their sign
-        sign[sign == 0] = 1
-        band[box] += weight * b
-        normal[(slice(None), *box)] += weight * n * sign
+            b, n = model(torch.from_numpy(np.ascontiguousarray(padded[box]))[None].to(device), normals=normals)
+        band[box] += weight * b[0, 0].float().sigmoid()
         total[box] += weight
+        if normals:
+            n = n[0].float()
+            sign = (normal[(slice(None), *box)] * n).sum(0).sign()    # normals are defined up to their sign
+            sign[sign == 0] = 1
+            normal[(slice(None), *box)] += weight * n * sign
     inside = tuple(slice(0, s) for s in shape)
+    band = (band / total)[inside].to(dtype).cpu().numpy()
+    if not normals:
+        return band, None
     normal /= normal.norm(dim=0, keepdim=True).clamp_min(1e-6)
-    return (band / total)[inside].cpu().numpy(), normal[(slice(None), *inside)].cpu().numpy()
+    return band, normal[(slice(None), *inside)].to(dtype).cpu().numpy()
