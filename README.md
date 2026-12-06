@@ -52,5 +52,5 @@ runs a quick test.
 
 ## License
 
-Code: MIT. Weights: CC BY-NC 4.0, like the dataset. The base backbone is the Vesuvius Challenge's and is downloaded
+Code, weights and dataset: MIT. The base backbone is the Vesuvius Challenge's and is downloaded
 from its own repository.
